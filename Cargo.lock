@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "dhrust"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "base64",
  "chrono",

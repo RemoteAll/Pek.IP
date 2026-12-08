@@ -33,6 +33,10 @@ pub struct IpConfig {
     /// 下载缓存目录。
     pub cache_dir: PathBuf,
     /// 客户端状态目录（installId/密钥/License；为后续 auto 模式预留）。
+    ///
+    /// **必须稳定**：这里放 `install.id` 与 `client.key`，换目录就等于换一个客户端身份
+    /// （平台会出现同机多条授权）。默认 `{base}/Data/IpClient`，`base` 已按
+    /// [`normalize_base`] 锚到程序目录，除非显式配置绝对路径否则不会随启动目录漂移。
     pub state_dir: PathBuf,
     /// 是否允许自动注册（为后续 auto 模式预留）。
     pub auto_enroll: bool,
@@ -65,8 +69,13 @@ impl Default for IpConfig {
 
 impl IpConfig {
     /// 读取 `{base}/Config/Ip.toml`；不存在时自动生成模板。
+    ///
+    /// `base` 为 `.`/空/相对路径时按**程序所在目录**解析（见 [`normalize_base`]），
+    /// 避免调用方传当前目录后，客户端身份（`Data/IpClient/install.id`）随启动目录漂移、
+    /// 平台「IP 授权」页出现同机多条授权。
     pub fn load_or_default(base: impl AsRef<Path>) -> Result<Self> {
-        let base = base.as_ref();
+        let normalized = normalize_base(base.as_ref());
+        let base = normalized.as_path();
         let path = base.join(CONFIG_DIR).join(CONFIG_FILE);
         if !path.is_file() {
             if let Some(dir) = path.parent() {
@@ -263,6 +272,25 @@ fn resolve_path(base: &Path, value: &str) -> PathBuf {
     }
 }
 
+/// 基目录归一：空串 / `.` / 相对路径 → 以**程序所在目录**为基准。
+///
+/// 为什么：`DataDir` / `CacheDir` / `StateDir` 都相对基目录解析，而客户端身份
+/// （`StateDir/install.id` + `client.key`）就落在这里。若基目录取**当前工作目录**，
+/// 同一台机器换个目录/换个副本启动就会各自注册一个新身份 —— 平台「IP 授权」页
+/// 出现同机多条授权、按 installId 计的配额成倍放大（2026-12-08 Pek.ZIP 线上实测 6 条）。
+/// 显式传绝对路径的调用方行为不变；`Config/Ip.toml` 里写绝对路径的 `StateDir` 也不受影响。
+pub fn normalize_base(base: &Path) -> PathBuf {
+    let is_cwd = base.as_os_str().is_empty() || base == Path::new(".");
+    if base.is_absolute() {
+        return base.to_path_buf();
+    }
+    if is_cwd {
+        return dhrust::io::exe_dir();
+    }
+    // 相对子目录同样锚到程序目录，否则仍会随启动目录漂移
+    dhrust::io::exe_dir().join(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +301,17 @@ mod tests {
         let cfg = IpConfig::default();
         assert_eq!(cfg.store_url, DEFAULT_STORE_URL);
         assert!(cfg.auto_enroll);
+    }
+
+    #[test]
+    fn base_dir_is_anchored_to_exe_for_relative_inputs() {
+        let exe_dir = dhrust::io::exe_dir();
+        assert_eq!(normalize_base(Path::new(".")), exe_dir);
+        assert_eq!(normalize_base(Path::new("")), exe_dir);
+        assert_eq!(normalize_base(Path::new("rel/sub")), exe_dir.join("rel/sub"));
+        // 绝对路径原样保留（含环境变量/显式配置的部署目录）
+        let abs = std::env::temp_dir().join("pek-ip-abs-base");
+        assert_eq!(normalize_base(&abs), abs);
     }
 
     #[test]
